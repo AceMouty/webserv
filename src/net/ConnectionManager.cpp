@@ -88,7 +88,6 @@ void ConnectionManager::run() {
       }
 
       if (ev & (EPOLLERR | EPOLLHUP | EPOLLRDHUP)) {
-        std::cout << "Closing fd=" << fd << " (hup/err)\n";
         close_client(fd);
         continue;
       }
@@ -98,28 +97,30 @@ void ConnectionManager::run() {
       Connection *c = it->second;
 
       if (ev & EPOLLIN) {
-        int rc = c->onReadable();
+        int rc = c->onReadable(router);
         if (rc != 0) {
           close_client(fd);
           continue;
         }
-      
-        // If connection now has data to write, enable EPOLLOUT
         if (c->wantsWrite()) {
           ep.mod(fd, EPOLLIN | EPOLLOUT | EPOLLRDHUP);
         }
       }
-      
+
+      // NOTE: after EPOLLIN handling we might have closed the fd, so re-check
+      it = clients.find(fd);
+      if (it == clients.end()) continue;
+      c = it->second;
+
       if (ev & EPOLLOUT) {
         int rc = c->onWritable();
         if (rc != 0) {
           close_client(fd);
           continue;
         }
-      
-        // If write finished, either close or go back to read-only
+
         if (!c->wantsWrite()) {
-          if (c->shouldClose()) {
+          if (c->shouldCloseNow()) {
             close_client(fd);
             continue;
           }

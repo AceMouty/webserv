@@ -2,11 +2,14 @@ CXX=c++
 CXXFLAGS=-std=c++98 -Wall -Wextra -Werror -I./src
 
 SRCS= \
-  src/main.cpp \
+	src/main.cpp \
   src/net/Socket.cpp \
-	src/net/Epoll.cpp \
-	src/net/Connection.cpp \
-	src/net/ConnectionManager.cpp
+  src/net/Epoll.cpp \
+  src/net/Connection.cpp \
+  src/net/ConnectionManager.cpp \
+  src/http/Serialize.cpp \
+  src/http/HttpParser.cpp \
+  src/app/Router.cpp
 
 OBJS=$(SRCS:.cpp=.o)
 

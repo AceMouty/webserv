@@ -6,8 +6,8 @@
 #include <string>
 
 #include "Epoll.hpp"
+#include "app/Router.hpp"
 
-// Forward declaration (so we can store Connection* without including Connection.hpp)
 class Connection;
 
 class ConnectionManager {
@@ -21,12 +21,13 @@ public:
 private:
   int listenFd;
   Epoll ep;
-  std::map<int, Connection*> clients; // fd -> Connection*
+
+  Router router;
+  std::map<int, Connection*> clients;
 
   void accept_loop();
   void close_client(int fd);
 
-  // config
   int maxEvents;
   int epollTimeoutMs;
 };
