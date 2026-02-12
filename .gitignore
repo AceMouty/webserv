@@ -1,0 +1,80 @@
+# ---- Build outputs ----
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.dll
+*.exe
+*.out
+webserv_step*
+
+# Common build directories
+build/
+_build/
+bin/
+dist/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+Makefile.user
+
+# Ninja / Meson
+builddir/
+meson-private/
+meson-logs/
+meson-info/
+compile_commands.json
+
+# Autotools
+autom4te.cache/
+aclocal.m4
+config.log
+config.status
+configure
+depcomp
+install-sh
+missing
+m4/
+libtool
+ltmain.sh
+*.la
+*.lo
+
+# ---- Debug / profiling ----
+*.dSYM/
+*.su
+*.gcno
+*.gcda
+*.gcov
+vgcore.*
+core
+core.*
+
+# ---- Logs / runtime ----
+*.log
+logs/
+tmp/
+run/
+*.pid
+
+# ---- IDE / editor ----
+.vscode/
+.idea/
+*.iml
+*.swp
+*.swo
+*~
+.#*
+.cache/
+clangd/
+.clangd/
+
+# ---- OS trash ----
+.DS_Store
+Thumbs.db
+
+# ---- Packaging ----
+*.tar
+*.tar.gz
+*.zip
