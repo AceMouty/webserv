@@ -23,10 +23,7 @@ int set_nonblocking(int fd) {
   return 0;
 }
 
-int create_listen_socket(
-  const std::string &host,
-  const std::string &port,
-  int backlog) {
+int create_listen_socket( const std::string &host, const std::string &port, int backlog) {
   struct addrinfo hints;
   struct addrinfo *res = 0;
 
