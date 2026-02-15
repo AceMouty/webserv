@@ -30,6 +30,9 @@ private:
 
   int maxEvents;
   int epollTimeoutMs;
+  // timeouts (tweakable)
+  int keepAliveTimeoutMs;
+  int headerTimeoutMs;
 };
 
 #endif

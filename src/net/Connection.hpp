@@ -1,4 +1,3 @@
-
 #ifndef NET_CONNECTION_HPP
 #define NET_CONNECTION_HPP
 
@@ -8,15 +7,6 @@
 #include "http/HttpParser.hpp"
 #include "app/Router.hpp"
 
-/*
-  Connection: read → parse → enqueue response → write
- 
-  A Connection represents ONE client socket.
-  It owns:
-  - input buffer (bytes from recv)
-  - output buffer (bytes waiting to send)
-  - HTTP parser state
-*/
 class Connection {
 public:
   explicit Connection(int fd);
@@ -24,19 +14,30 @@ public:
 
   int fd() const;
 
-  // Read incoming bytes into inBuf and try parsing.
-  // Returns: 0 ok, 1 peer closed, -1 error
-  int onReadable(Router &router);
-
-  // Flush outgoing bytes (outBuf) to socket.
-  // Returns: 0 ok, -1 error
-  int onWritable();
+  /*
+    Step 6: onReadable / onWritable must NOT check errno after recv/send.
+    To support timeouts, the manager needs to know if we made progress
+    (actually read bytes / actually wrote bytes), so we output didProgress.
+  */
+  int onReadable(Router &router, bool &didProgress); // 0 ok, 1 peer closed, -1 fatal
+  int onWritable(bool &didProgress);                // 0 ok, -1 fatal
 
   bool wantsWrite() const { return !outBuf.empty(); }
   bool shouldCloseNow() const { return closeAfterWrite && outBuf.empty(); }
 
+  // timeout bookkeeping (managed externally by ConnectionManager)
+  void addIdleMs(int delta) { idleMs += delta; if (headerWaitActive) headerWaitMs += delta; }
+  void resetIdle() { idleMs = 0; }
+  void startHeaderTimerIfNeeded() { if (!headerWaitActive) { headerWaitActive = true; headerWaitMs = 0; } }
+  void stopHeaderTimer() { headerWaitActive = false; headerWaitMs = 0; }
+
+  int  getIdleMs() const { return idleMs; }
+  bool headerTimerActive() const { return headerWaitActive; }
+  int  getHeaderWaitMs() const { return headerWaitMs; }
+
 private:
   int fd_;
+
   Buffer inBuf;
   std::string outBuf;
 
@@ -45,7 +46,15 @@ private:
 
   bool closeAfterWrite;
 
+  // timeouts
+  int  idleMs;            // time since last read/write progress
+  bool headerWaitActive;  // started when we first receive bytes for a new request
+  int  headerWaitMs;      // time waiting for request headers to complete
+
   void enqueue(const std::string &bytes);
+
+  // Decide whether this request wants the connection closed after responding.
+  bool should_close_after_response(const Request &r) const;
 };
 
 #endif

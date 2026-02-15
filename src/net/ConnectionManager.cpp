@@ -9,7 +9,11 @@
 #include <cstring>       // strerror
 
 ConnectionManager::ConnectionManager()
-: listenFd(-1), maxEvents(64), epollTimeoutMs(1000) {}
+: listenFd(-1),
+  maxEvents(64),
+  epollTimeoutMs(50),
+  keepAliveTimeoutMs(15000),
+  headerTimeoutMs(5000) {}
 
 ConnectionManager::~ConnectionManager() {
   for (std::map<int, Connection*>::iterator it = clients.begin(); it != clients.end(); ++it) {
@@ -97,78 +101,91 @@ void ConnectionManager::run() {
   while (1) {
     int n = ep.wait(events, maxEvents, epollTimeoutMs);
     if (n < 0) {
-      // errno checks after epoll_wait are fine (rule is about read/write)
-      if (errno == EINTR) continue;
-      std::cerr << "epoll_wait error\n";
+      if (errno == EINTR) continue; // errno check here is fine (not read/write)
       break;
     }
 
+    // ---- Coarse timeout tick (no gettimeofday allowed) ----
+    // We assume each loop represents ~epollTimeoutMs worth of time passing.
+    // This is approximate but satisfies "requests never hang forever".
+    for (std::map<int, Connection*>::iterator it = clients.begin(); it != clients.end(); ) {
+      Connection *c = it->second;
+      c->addIdleMs(epollTimeoutMs);
+
+      // Header timeout: if we've seen some bytes but headers never finished
+      if (c->headerTimerActive() && c->getHeaderWaitMs() > headerTimeoutMs) {
+        int fd = it->first;
+        ++it;
+        close_client(fd);
+        continue;
+      }
+
+      // Keep-alive timeout: no progress for too long
+      if (c->getIdleMs() > keepAliveTimeoutMs) {
+        int fd = it->first;
+        ++it;
+        close_client(fd);
+        continue;
+      }
+
+      ++it;
+    }
+
+    // ---- Handle epoll events ----
     for (int i = 0; i < n; i++) {
       int fd = events[i].fd;
       unsigned int ev = events[i].events;
 
-      // 1) Listener readiness => accept new clients (accept loop can use errno; not read/write)
       if (fd == listenFd) {
         accept_loop();
         continue;
       }
 
-      // 2) For clients: close quickly on error/hangup signals
       if (ev & (EPOLLERR | EPOLLHUP | EPOLLRDHUP)) {
         close_client(fd);
         continue;
       }
 
-      // Lookup connection
       std::map<int, Connection*>::iterator it = clients.find(fd);
       if (it == clients.end()) continue;
       Connection *c = it->second;
 
-      /*
-        3) IMPORTANT ordering:
-           Handle READ first, because a read may produce a response and fill outBuf,
-           which means we should enable EPOLLOUT in the same iteration.
-      */
+      // READ first: a read may produce a response and fill outBuf.
       if (ev & EPOLLIN) {
-        int rc = c->onReadable(router);
+        bool didRead = false;
+        int rc = c->onReadable(router, didRead);
         if (rc != 0) {
           close_client(fd);
           continue;
         }
+        if (didRead) c->resetIdle();
       }
 
-      // Connection might have been closed by close_client in read path; re-check
+      // Re-check existence (defensive)
       it = clients.find(fd);
       if (it == clients.end()) continue;
       c = it->second;
 
       if (ev & EPOLLOUT) {
-        int rc = c->onWritable();
+        bool didWrite = false;
+        int rc = c->onWritable(didWrite);
         if (rc != 0) {
           close_client(fd);
           continue;
         }
+        if (didWrite) c->resetIdle();
       }
 
-      // Re-check (not strictly needed here, but safe)
       it = clients.find(fd);
       if (it == clients.end()) continue;
       c = it->second;
 
-      /*
-        4) Update epoll interest set based on connection state.
-           This is the core of compliance: we only write when EPOLLOUT is armed.
-      */
+      // Update interest set: only arm EPOLLOUT when we actually have data to send.
       unsigned int wantEvents = EPOLLIN | EPOLLRDHUP;
       if (c->wantsWrite()) wantEvents |= EPOLLOUT;
-
       ep.mod(fd, wantEvents);
 
-      /*
-        5) Close-after-write logic:
-           For step 5 you set closeAfterWrite=true after enqueueing a response.
-           Only close once outBuf is fully flushed.
-      */
+      // Close if we finished flushing and policy says close.
       if (c->shouldCloseNow()) {
         close_client(fd);
         continue;
