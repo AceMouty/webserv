@@ -17,6 +17,10 @@ public:
 
   size_t size() const { return buf_.size(); }
   bool empty() const { return buf_.empty(); }
+  const char *data() const {
+    if (buf_.empty()) return 0;
+    return &buf_[0]; // C++98-safe pointer to contiguous bytes
+  }
 
   // Read-only access to all buffered bytes.
   const std::string &str() const { return buf_; }

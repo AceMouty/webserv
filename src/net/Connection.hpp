@@ -35,6 +35,17 @@ public:
   bool headerTimerActive() const { return headerWaitActive; }
   int  getHeaderWaitMs() const { return headerWaitMs; }
 
+  bool isUploading() const { return uploadActive; }
+  bool hasUploadFd() const { return uploadFd >= 0; }
+  int  getUploadFd() const { return uploadFd; }
+  bool wantsUploadWrite() const { return uploadActive && !uploadPending.empty(); }
+
+  int onUploadWritable(bool &didProgress);
+  void startBodyTimer() { bodyTimerOn = true; bodyWaitMs = 0; }
+  void stopBodyTimer() { bodyTimerOn = false; bodyWaitMs = 0; }
+  void addBodyWaitMs(int delta) { if (bodyTimerOn) bodyWaitMs += delta; }
+  bool bodyTimerActive() const { return bodyTimerOn; }
+  int  getBodyWaitMs() const { return bodyWaitMs; }
 private:
   int fd_;
 
@@ -51,10 +62,22 @@ private:
   bool headerWaitActive;  // started when we first receive bytes for a new request
   int  headerWaitMs;      // time waiting for request headers to complete
 
+  // --- upload state ---
+  bool uploadActive;
+  int  uploadFd;               // file descriptor for upload target
+  std::string uploadPending;   // bytes waiting to be written to disk (ONLY written on EPOLLOUT(uploadFd))
+  long bodyExpected;           // Content-Length
+  long bodyReceived;           // bytes received from client body so far
+  bool bodyTimerOn;
+int  bodyWaitMs;
+
   void enqueue(const std::string &bytes);
 
   // Decide whether this request wants the connection closed after responding.
   bool should_close_after_response(const Request &r) const;
+  bool isUploadTarget(const std::string &target) const;
+  std::string uploadPathFor(const std::string &target) const;
+  void feedBodyBytesIntoUploadPending();
 };
 
 #endif

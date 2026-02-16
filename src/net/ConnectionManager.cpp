@@ -101,18 +101,18 @@ void ConnectionManager::run() {
   while (1) {
     int n = ep.wait(events, maxEvents, epollTimeoutMs);
     if (n < 0) {
-      if (errno == EINTR) continue; // errno check here is fine (not read/write)
+      if (errno == EINTR) continue; // ok (not read/write)
       break;
     }
 
-    // ---- Coarse timeout tick (no gettimeofday allowed) ----
-    // We assume each loop represents ~epollTimeoutMs worth of time passing.
-    // This is approximate but satisfies "requests never hang forever".
+    // ---- Coarse timeout tick ----
     for (std::map<int, Connection*>::iterator it = clients.begin(); it != clients.end(); ) {
       Connection *c = it->second;
+
       c->addIdleMs(epollTimeoutMs);
 
-      // Header timeout: if we've seen some bytes but headers never finished
+      // If you already have a header timer in Connection, you can keep this:
+      // (No need for addHeaderWaitMs if Connection updates internally on reads)
       if (c->headerTimerActive() && c->getHeaderWaitMs() > headerTimeoutMs) {
         int fd = it->first;
         ++it;
@@ -120,7 +120,6 @@ void ConnectionManager::run() {
         continue;
       }
 
-      // Keep-alive timeout: no progress for too long
       if (c->getIdleMs() > keepAliveTimeoutMs) {
         int fd = it->first;
         ++it;
@@ -136,22 +135,64 @@ void ConnectionManager::run() {
       int fd = events[i].fd;
       unsigned int ev = events[i].events;
 
+      // Listener => accept
       if (fd == listenFd) {
         accept_loop();
         continue;
       }
 
-      if (ev & (EPOLLERR | EPOLLHUP | EPOLLRDHUP)) {
+      // Upload FD events
+      std::map<int, Connection*>::iterator up = uploadOwners.find(fd);
+      if (up != uploadOwners.end()) {
+        Connection *owner = up->second;
+
+        if (ev & (EPOLLERR | EPOLLHUP)) {
+          close_client(owner->fd()); // change to clientFd() if needed
+          continue;
+        }
+
+        if (ev & EPOLLOUT) {
+          bool didWrite = false;
+          int rc = owner->onUploadWritable(didWrite);
+          if (rc != 0) {
+            close_client(owner->fd()); // change name if needed
+            continue;
+          }
+          if (didWrite) owner->resetIdle();
+        }
+
+        // Disarm/unregister upload fd if no pending bytes
+        if (!owner->wantsUploadWrite()) {
+          ep.del(fd);
+          uploadOwners.erase(fd);
+        } else {
+          ep.mod(fd, (unsigned int)EPOLLOUT);
+        }
+
+        // Upload completion may have queued a client response -> arm EPOLLOUT on client
+        unsigned int wantClient = 0u;
+        wantClient |= (unsigned int)EPOLLIN;
+        wantClient |= (unsigned int)EPOLLRDHUP;
+        if (owner->wantsWrite()) wantClient |= (unsigned int)EPOLLOUT;
+        ep.mod(owner->fd(), wantClient); // change name if needed
+
+        continue;
+      }
+
+      // Client socket events
+      if (ev & (EPOLLERR | EPOLLHUP)) {
         close_client(fd);
         continue;
       }
+
+      bool peerClosedRead = (ev & EPOLLRDHUP) != 0;
 
       std::map<int, Connection*>::iterator it = clients.find(fd);
       if (it == clients.end()) continue;
       Connection *c = it->second;
 
-      // READ first: a read may produce a response and fill outBuf.
-      if (ev & EPOLLIN) {
+      // READ (only if peer hasn't half-closed)
+      if ((ev & EPOLLIN) && !peerClosedRead) {
         bool didRead = false;
         int rc = c->onReadable(router, didRead);
         if (rc != 0) {
@@ -161,11 +202,23 @@ void ConnectionManager::run() {
         if (didRead) c->resetIdle();
       }
 
-      // Re-check existence (defensive)
+      // Defensive re-check
       it = clients.find(fd);
       if (it == clients.end()) continue;
       c = it->second;
 
+      // If we have an upload fd AND pending bytes to write, register/arm it.
+      if (c->hasUploadFd() && c->wantsUploadWrite()) {
+        int ufd = c->getUploadFd();
+        if (uploadOwners.find(ufd) == uploadOwners.end()) {
+          uploadOwners[ufd] = c;
+          ep.add(ufd, (unsigned int)EPOLLOUT);
+        } else {
+          ep.mod(ufd, (unsigned int)EPOLLOUT);
+        }
+      }
+
+      // WRITE
       if (ev & EPOLLOUT) {
         bool didWrite = false;
         int rc = c->onWritable(didWrite);
@@ -176,16 +229,26 @@ void ConnectionManager::run() {
         if (didWrite) c->resetIdle();
       }
 
+      // Defensive re-check
       it = clients.find(fd);
       if (it == clients.end()) continue;
       c = it->second;
 
-      // Update interest set: only arm EPOLLOUT when we actually have data to send.
-      unsigned int wantEvents = EPOLLIN | EPOLLRDHUP;
-      if (c->wantsWrite()) wantEvents |= EPOLLOUT;
+      // Update client interest set
+      unsigned int wantEvents = 0u;
+      if (!peerClosedRead) wantEvents |= (unsigned int)EPOLLIN;
+      wantEvents |= (unsigned int)EPOLLRDHUP;
+      if (c->wantsWrite()) wantEvents |= (unsigned int)EPOLLOUT;
       ep.mod(fd, wantEvents);
 
-      // Close if we finished flushing and policy says close.
+      // Half-close clean shutdown if nothing left to do
+      if (peerClosedRead) {
+        if (!c->wantsWrite() && !c->isUploading()) {
+          close_client(fd);
+          continue;
+        }
+      }
+
       if (c->shouldCloseNow()) {
         close_client(fd);
         continue;

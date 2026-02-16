@@ -24,6 +24,7 @@ private:
 
   Router router;
   std::map<int, Connection*> clients;
+  std::map<int, Connection*> uploadOwners; // uploadFd -> owning Connection*
 
   void accept_loop();
   void close_client(int fd);

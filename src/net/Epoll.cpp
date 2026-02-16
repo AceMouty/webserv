@@ -1,6 +1,7 @@
 #include "Epoll.hpp"
 #include <unistd.h>     // close
-#include <errno.h>
+#include <cstring>    // memset, strerror
+#include <iostream>   // std::cerrinclude <errno.h>
 
 Epoll::Epoll() : epfd(-1) {}
 Epoll::~Epoll() {
@@ -17,9 +18,14 @@ int Epoll::fd() const { return epfd; }
 
 bool Epoll::add(int fd, unsigned int events) {
   struct epoll_event ev;
+  std::memset(&ev, 0, sizeof(ev));
   ev.events = events;
   ev.data.fd = fd;
-  return epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev) == 0;
+  if (epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev) < 0) {
+    std::cerr << "epoll_ctl ADD fd=" << fd << " failed: " << strerror(errno) << "\n";
+    return false;
+  }
+  return true;
 }
 
 bool Epoll::mod(int fd, unsigned int events) {
